@@ -71,7 +71,8 @@ jobs:
       - run: airflow db migrate
 
       - name: Run the DAG on the reference snapshot (airflow dags test)
-        run: airflow dags test bdpm_quality -c '{"source": "reference"}'
+        run: |
+          airflow dags test bdpm_quality -c '{"source": "reference"}'
 
       - name: Tests (pytest)
         id: pytest
