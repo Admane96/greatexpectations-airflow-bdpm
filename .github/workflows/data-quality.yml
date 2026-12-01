@@ -1,0 +1,169 @@
+name: BDPM Data Quality
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  schedule:
+    - cron: '23 5 * * 1-5' # every weekday: the live check catches the monthly update within a day
+  workflow_dispatch:
+
+concurrency:
+  group: bdpm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AIRFLOW_CONSTRAINTS: https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+  BDPM_DSN: postgresql://postgres:postgres@localhost:5432/bdpm
+  AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+  GX_ANALYTICS_ENABLED: 'false'
+
+jobs:
+  lint:
+    name: Lint (Ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install ruff==0.17.6
+      - run: ruff check .
+      - run: ruff format --check .
+
+  reference:
+    name: Reference snapshot – Airflow DAG + tests
+    needs: [lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bdpm
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bdpm"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Airflow, Great Expectations and the test tools
+        run: pip install -r requirements.txt --constraint "$AIRFLOW_CONSTRAINTS"
+
+      - name: Prepare Airflow
+        run: |
+          echo "AIRFLOW_HOME=$RUNNER_TEMP/airflow" >> "$GITHUB_ENV"
+          echo "AIRFLOW__CORE__DAGS_FOLDER=$GITHUB_WORKSPACE/dags" >> "$GITHUB_ENV"
+          echo "PYTHONPATH=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+      - run: airflow db migrate
+
+      - name: Run the DAG on the reference snapshot (airflow dags test)
+        run: airflow dags test bdpm_quality -c '{"source": "reference"}'
+
+      - name: Tests (pytest)
+        id: pytest
+        continue-on-error: true
+        run: pytest --html=reports/pytest_report.html --self-contained-html --junitxml=reports/junit.xml
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reference-report
+          path: reports
+          retention-days: 14
+
+      - name: Fail the job if a test failed
+        if: steps.pytest.outcome == 'failure'
+        run: exit 1
+
+  live:
+    name: Live monitoring – latest official version
+    needs: [lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true # an alert about the SOURCE must not block changes to the CODE
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bdpm
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bdpm"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt --constraint "$AIRFLOW_CONSTRAINTS"
+      - name: Download, check and compare the official files with the reference
+        id: live
+        run: python -m bdpm.run --source live
+      - name: Alerts on the run page
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          p = pathlib.Path("reports/comparison.json")
+          files = pathlib.Path("reports/file_profiles.json")
+          print("## Live monitoring of the BDPM")
+          alerts = json.loads(files.read_text())["alerts"] if files.exists() else ["files could not be downloaded"]
+          if p.exists() and json.loads(p.read_text()):
+              alerts += json.loads(p.read_text())["alerts"]
+          print("\n".join(f"- {a}" for a in alerts) or "No alert.")
+          EOF
+      - name: Page explaining the failure (when the official website could not be reached)
+        if: failure() && hashFiles('reports/index.html') == ''
+        run: |
+          mkdir -p reports
+          echo "<!DOCTYPE html><meta charset='utf-8'><title>Live monitoring</title><body style='font-family:sans-serif;max-width:700px;margin:60px auto'><h1>Live monitoring</h1><p>The official files could not be downloaded during the last run (website unreachable or changed). The run log has the details.</p><p><a href='../index.html'>Back to the reference report</a></p>" > reports/index.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-report
+          path: reports
+          retention-days: 14
+
+  publish-reports:
+    name: Publish reports
+    needs: [reference, live]
+    if: always() && needs.reference.result != 'skipped' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference-report
+          path: public
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: live-report
+          path: public/live
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4
