@@ -1,0 +1,19 @@
+[project]
+name = "greatexpectations-airflow-bdpm"
+version = "1.0.0"
+description = "Data quality monitoring of the French public medicines database with Great Expectations, PostgreSQL and Airflow"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]
+addopts = "-ra -p no:cacheprovider"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]

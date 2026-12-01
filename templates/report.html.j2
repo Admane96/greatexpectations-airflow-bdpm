@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medicines database (BDPM) – Data Quality Report</title>
+<style>
+  :root { --ink:#18212e; --muted:#5b6878; --line:#e2e7ee; --bg:#f5f7fa; --ok:#1d7f4a; --ok-bg:#e5f3ea;
+          --bad:#b4342a; --bad-bg:#fbe9e7; --warn:#9a6200; --warn-bg:#fdf2de; --accent:#0e6e8c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#0d3b4f; color:#fff; padding:36px 24px 28px; }
+  header .wrap, main { max-width:1100px; margin:0 auto; }
+  header h1 { margin:0 0 6px; font-size:28px; } header p { margin:0; color:#cfe3ea; }
+  main { padding:28px 24px 64px; }
+  h2 { font-size:20px; margin:36px 0 12px; }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-top:-48px; }
+  .kpi { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; box-shadow:0 2px 6px rgba(0,0,0,.05); }
+  .kpi b { display:block; font-size:27px; } .kpi span { color:var(--muted); font-size:13px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; }
+  .pass { color:var(--ok); background:var(--ok-bg); } .fail { color:var(--bad); background:var(--bad-bg); }
+  .alert { border-left:4px solid var(--bad); background:var(--bad-bg); padding:10px 14px; border-radius:6px; margin:6px 0; }
+  .finding { border-left:4px solid var(--warn); background:var(--warn-bg); padding:9px 14px; border-radius:6px; margin:6px 0; }
+  .finding small { color:var(--muted); display:block; }
+  .note { color:var(--muted); font-size:13px; }
+  .dim h3 { margin:0 0 8px; font-size:16px; text-transform:capitalize; display:flex; justify-content:space-between; }
+  .dim h3 span { font-weight:400; font-size:13px; color:var(--muted); text-transform:none; }
+  a { color:var(--accent); }
+  .ok-banner { background:var(--ok-bg); color:var(--ok); padding:12px 16px; border-radius:8px; font-weight:600; }
+  @media (max-width:780px) { .kpis { grid-template-columns:1fr 1fr; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Medicines database – Data Quality Report</h1>
+  <p>Base de données publique des médicaments (ANSM, HAS, Assurance Maladie) · version {{ snapshot }}
+     {% if is_reference %}(reference kept in the repository){% else %}(downloaded from the official website){% endif %}
+     · generated {{ generated_at }}</p>
+</div></header>
+<main>
+  <div class="kpis">
+    <div class="kpi"><b>{{ passed }} / {{ total }}</b><span>expectations met (Great Expectations)</span></div>
+    <div class="kpi"><b>{{ findings | length + file_findings | length + documentation_findings | length }}</b><span>defects found in the official data and documentation</span></div>
+    <div class="kpi"><b>{{ files | length }}</b><span>files checked, {{ "{:,}".format(files | sum(attribute="rows")) }} lines</span></div>
+    <div class="kpi"><b>{{ alerts | length }}</b><span>alerts for this run</span></div>
+  </div>
+
+  <h2>Alerts</h2>
+  {% if alerts %}{% for a in alerts %}<div class="alert">{{ a }}</div>{% endfor %}
+  {% else %}<div class="ok-banner">No alert: every expectation is met within its tolerance{% if comparison %} and nothing abnormal changed since the reference{% endif %}.</div>{% endif %}
+
+  <h2>Defects found in the official data</h2>
+  <p class="note">Known defects of the source. Each is measured at every run; its tolerance makes the run fail if it gets worse.</p>
+  {% for f in findings %}<div class="finding">{{ f.finding }}<small>{{ f.suite }} · {{ f.description }} · {{ "{:,}".format(f.unexpected_count) }} rows ({{ "%.2f" | format(f.unexpected_percent) }} %)</small></div>{% endfor %}
+
+  <h2>Defects found in the files themselves</h2>
+  {% for f in file_findings %}<div class="finding">{{ f }}</div>{% endfor %}
+
+  <h2>Defects found in the official documentation</h2>
+  {% for f in documentation_findings %}<div class="finding">{{ f }}</div>{% endfor %}
+
+  <h2>Files</h2>
+  <div class="card"><table>
+    <thead><tr><th>File</th><th class="num">Lines</th><th>Encoding</th><th>Line ending</th><th>Last line ends</th><th class="num">Lines with wrong field count</th></tr></thead>
+    <tbody>{% for p in files %}<tr><td>{{ p.file }}</td><td class="num">{{ "{:,}".format(p.rows) }}</td><td>{{ p.encoding }}</td><td>{{ p.line_ending }}</td>
+      <td>{{ "yes" if p.ends_with_newline else "no" }}</td><td class="num">{{ p.rows_with_wrong_field_count }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+
+  <h2>Expectations by quality dimension</h2>
+  <p class="note">Tolerance = share of rows that must pass ("mostly" in Great Expectations). 100 % = the rule must never be broken.
+  {% if has_data_docs %}Full details, with examples of failing values: <a href="data-docs/index.html">Great Expectations Data Docs</a>.{% endif %}
+  {% if is_reference %}Every automated test: <a href="pytest_report.html">pytest report</a>.
+  Latest official version: <a href="live/index.html">live monitoring report</a>.{% endif %}</p>
+  {% for d in dimensions %}
+  <div class="card dim">
+    <h3>{{ d.name }} <span>{{ d.passed }} / {{ d.results | length }} met</span></h3>
+    <table>
+      <thead><tr><th>Table</th><th>Expectation</th><th class="num">Rows failing</th><th class="num">Share</th><th class="num">Tolerance</th><th>Status</th></tr></thead>
+      <tbody>{% for r in d.results %}<tr>
+        <td>{{ r.suite }}</td><td>{{ r.description }}</td>
+        <td class="num">{{ "{:,}".format(r.unexpected_count) if r.unexpected_count is not none else "–" }}</td>
+        <td class="num">{{ "%.2f %%" | format(r.unexpected_percent) if r.unexpected_percent is not none else "–" }}</td>
+        <td class="num">{{ "%g %%" | format(100 * r.mostly) if r.mostly is not none else "100 %" }}</td>
+        <td><span class="pill {{ 'pass' if r.success else 'fail' }}">{{ 'MET' if r.success else 'FAILED' }}</span></td>
+      </tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% endfor %}
+
+  {% if comparison %}
+  <h2>Changes since the reference ({{ comparison.base }} → {{ comparison.new }})</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Table</th><th class="num">Reference</th><th class="num">This version</th><th class="num">Change</th></tr></thead>
+      <tbody>{% for r in comparison.row_counts %}<tr><td>{{ r.table }}</td><td class="num">{{ "{:,}".format(r.base) }}</td><td class="num">{{ "{:,}".format(r.new) }}</td>
+        <td class="num">{{ "%+.1f %%" | format(100 * r.change) if r.change is not none else "–" }}</td></tr>{% endfor %}</tbody>
+    </table>
+    <p>{{ comparison.medicines_added | length }} medicines added · {{ comparison.medicines_removed | length }} removed ·
+       {{ comparison.marketing_stopped | length }} no longer marketed · {{ comparison.prices_changed }} box prices changed
+       ({{ comparison.large_price_changes | length }} by more than 50 %) · {{ comparison.new_shortages | length }} new shortage notices</p>
+    {% if comparison.large_price_changes %}
+    <table><thead><tr><th>Box</th><th class="num">Old price</th><th class="num">New price</th><th class="num">Change</th></tr></thead>
+      <tbody>{% for p in comparison.large_price_changes[:15] %}<tr><td>{{ p.cip13 }} – {{ p.libelle_presentation[:70] }}</td>
+        <td class="num">{{ "%.2f" | format(p.old_price) }} €</td><td class="num">{{ "%.2f" | format(p.new_price) }} €</td>
+        <td class="num">{{ "%+.0f %%" | format(100 * p.change) }}</td></tr>{% endfor %}</tbody></table>
+    {% endif %}
+  </div>
+  {% endif %}
+  <p class="note">Source: base-donnees-publique.medicaments.gouv.fr (Licence Ouverte). Portfolio project by Amine Admane – QA / Test Automation.</p>
+</main>
+</body>
+</html>
